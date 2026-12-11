@@ -1,0 +1,56 @@
+# DSRL in-context search on RoboLab: test-time language change and lighting change (2026-12-11)
+
+Branch `dsrl-search`. Port of the ManiSkill DSRL clutter recipe (`~/research/ManiSkill/docs/claude/experiments/2026-12-11-dsrl-clutter.md`)
+to a more realistic Isaac Lab / RoboLab scene.
+
+## Question
+Train-time corruption of the cue makes the target ambiguous; at test time the cue is clean but shifted (held-out commands,
+held-out lighting). Does a history-conditioned DSRL noise policy, which learned to search under train-time ambiguity,
+generalize better across the train/test shift than a Markov one?
+The test-time task is always an MDP: every test cue identifies exactly one object. Ambiguity only comes from the
+train-time corruption kernel.
+
+## Scene (`icl/make_scene.py` -> `assets/scenes/icl_fruits_bin.usda`)
+- Table + grey bin + 6 unique fruits: lemon, lime, orange, avocado, red_onion, apple.
+- Chosen to be pairwise confusable: citrus (lemon/lime/orange), red-round (apple/onion), green (avocado/lime).
+- Positions shuffled and jittered per episode by the training env.
+- Task: put the target in the bin; success = target in bin (RoboLab container predicate), gripper released.
+
+## Shared structure (DSRL)
+1. **Oracle:** scripted pick-and-place from GT poses (relative IK actions, `FrankaRelIKActionCfg`). Used for demos only.
+2. **Flow policy:** pi(a | s), cue-blind, trained on oracle demos of picking every object. Multimodal over targets. Frozen.
+3. **Noise policy:** pi(w | s, cue, h), trained with PPO. Steers the flow's noise per action chunk.
+   K = 4 attempts, exact restore of the start state between attempts.
+   Feedback token per attempt: [moved-object one-hot | no-lift | success].
+4. **Variants** (as in ManiSkill): dsrl-hist-corrupt (main), dsrl-markov-corrupt, dsrl-markov-clean.
+
+## Experiment 1: language change
+- **Cue:** command embedding from a frozen text encoder. State slots are in a fixed object order.
+- **Commands:** about 30-50 referring expressions per object, LLM-generated and hand-checked to be unique in this scene.
+  Types: name or synonym, category, attribute, function, relation.
+- **Split:** train on some expression types; test on held-out types (shift), plus held-out paraphrases (iid).
+- **Corruption kernels:**
+  - (a) embedding noise e~ = normalize((1-a)e + a*eps), a ~ U(0, a_max) with a ramp;
+  - (b) text-level content-word masking before encoding.
+- **Gate (before any RL):** a command -> object classifier trained on train commands should get roughly .5-.8 top-1
+  on the held-out types. If it gets about 1.0, there is no shift to search over.
+
+## Experiment 2: lighting change
+- **Target:** fixed (one object), so the cue is the scene image.
+- **Anonymity:** object slots are shuffled per episode and the state carries no identity. The noise policy gets
+  per-slot crops (GT-projected boxes) from a frozen vision encoder, so it must recognise the target from appearance.
+- **Train:** default lighting, plus image corruption (noise blend a, then photometric jitter).
+- **Test:** held-out RoboLab lighting presets, rendered cleanly. Drop presets under which a human cannot identify the target.
+
+## Steps
+- [x] Scene file generated
+- [ ] Settle the scene and screenshot it; check the objects are graspable
+- [ ] Lean Isaac Lab env with GT-state obs, many envs, no cameras; measure throughput; exact restore
+- [ ] Scripted oracle; success rate per object
+- [ ] Demos -> flow pretraining -> steerability diagnostic (as in ManiSkill)
+- [ ] Language commands + classifier gate
+- [ ] DSRL PPO with K attempts (language)
+- [ ] Lighting: cameras + crops + presets
+
+## Side run
+pi0.5 on `RubiksCubeAndBananaTask` (user request): `output/rubiks_banana_pi05_test/`.
