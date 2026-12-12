@@ -75,6 +75,10 @@ class Oracle:
         self.phase.zero_(); self.timer.zero_(); self.lifted.zero_()
         self.q0 = self.robot.data.body_quat_w[:, self.ee].clone()
         self.z0 = object_poses(self.env)[torch.arange(self.env.num_envs), self.target, 2].clone()
+        n, dev = self.env.num_envs, self.env.device
+        self.d_close = torch.zeros(n, 3, device=dev)
+        self.t_desc = torch.zeros(n, dtype=torch.long, device=dev)
+        self.grip_closed = torch.zeros(n, device=dev)
 
     def act(self):
         env, n = self.env, self.env.num_envs
@@ -103,6 +107,12 @@ class Oracle:
         self.lifted |= (p == 3) & (obj[:, 2] > self.z0 + 0.08)
         nxt = torch.where((p == 4) & ((dist < 0.015) | (t > 50)), 5, nxt)
         nxt = torch.where((p == 5) & (t > 15), 6, nxt)
+        # diagnostics at phase transitions
+        fj = self.robot.data.joint_pos[:, self.robot.data.joint_names.index("finger_joint")] / (torch.pi / 4)
+        at_close = (p == 1) & (nxt == 2)
+        self.d_close = torch.where(at_close[:, None], pos - obj, self.d_close)
+        self.t_desc = torch.where(at_close, t, self.t_desc)
+        self.grip_closed = torch.where((p == 2) & (nxt == 3), fj, self.grip_closed)
         self.timer = torch.where(nxt != p, 0, t + 1)
         self.phase = nxt
 
@@ -168,6 +178,10 @@ print(f"run1: {args.steps} steps in {el:.1f}s; success {succ1.float().mean():.3f
 for i, f in enumerate(FRUITS):
     m = target == i
     print(f"  {f:10s} success {succ1[m].float().mean():.2f} lifted {oracle.lifted[m].float().mean():.2f} (n={int(m.sum())})")
+for i, f in enumerate(FRUITS):
+    m = target == i
+    print(f"  {f:10s} flange-obj at close {[round(v, 3) for v in oracle.d_close[m].mean(0).tolist()]} "
+          f"descend steps {oracle.t_desc[m].float().mean():.1f} grip at lift {oracle.grip_closed[m].mean():.2f} z0 {oracle.z0[m].mean():.3f}")
 print("final phase counts", torch.bincount(oracle.phase, minlength=7).tolist())
 
 if args.cameras and args.out:
@@ -184,6 +198,9 @@ restore(env, state0, ids)
 after = object_poses(env)
 print(f"restore: max |pose - start| right after restore {(after - start).abs().max().item():.2e}")
 end2 = run(env, oracle, args.steps)
+bad = (end2[..., :3].abs() > 5).any(-1) | (end1[..., :3].abs() > 5).any(-1)
+print("envs with a fruit >5m away (run1, run2):", (end1[..., :3].abs() > 5).any(-1).any(1).sum().item(),
+      (end2[..., :3].abs() > 5).any(-1).any(1).sum().item(), "which:", bad.nonzero().tolist()[:10])
 succ2 = in_bin(end2[ar, target], lo, hi)
 dpos = (end2[..., :3] - end1[..., :3]).norm(dim=-1)
 print(f"run2 success {succ2.float().mean():.3f}; outcome agreement {(succ1 == succ2).float().mean():.3f}; "
