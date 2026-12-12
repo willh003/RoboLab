@@ -14,6 +14,8 @@ from isaaclab.app import AppLauncher
 parser = argparse.ArgumentParser()
 parser.add_argument("--num_envs", type=int, default=64)
 parser.add_argument("--steps", type=int, default=200)
+parser.add_argument("--substeps", type=int, default=8)
+parser.add_argument("--full", action="store_true", help="keep all RoboLab sensors/recorders")
 AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
 app = AppLauncher(args).app
@@ -25,7 +27,8 @@ import torch  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from icl.env import FRUITS, make_env, object_poses, randomize_layout  # noqa: E402
 
-env, env_cfg = make_env(args.num_envs)
+env, env_cfg = make_env(args.num_envs, substeps=args.substeps, lean=not args.full)
+print("sensors:", list(env.unwrapped.scene.sensors.keys()))
 u = env.unwrapped
 print("action space", env.action_space, "obs keys", list(env.observation_space.spaces.keys()))
 env.reset()
@@ -46,8 +49,9 @@ for _ in range(args.steps):
     env.step(a)
 torch.cuda.synchronize()
 dt = time.time() - t0
-print(f"RESULT num_envs={args.num_envs} control steps/s per env={args.steps/dt:.1f} "
+print(f"RESULT num_envs={args.num_envs} substeps={args.substeps} lean={not args.full} control steps/s per env={args.steps/dt:.1f} "
       f"total env-steps/s={args.num_envs*args.steps/dt:.0f} "
       f"gpu_peak_gb={torch.cuda.max_memory_allocated()/1e9:.2f} "
       f"rss_gb={resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1e6:.2f}")
-app.close()
+sys.stdout.flush()
+os._exit(0)  # Kit shutdown can hang for minutes; results are already printed

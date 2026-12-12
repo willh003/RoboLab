@@ -17,13 +17,30 @@ SLOTS_XY = torch.tensor([[x, y] for x in (0.40, 0.55) for y in (0.30, 0.16, 0.02
 JITTER = 0.03
 
 
-def make_env(num_envs: int, device: str = "cuda:0", cameras: bool = False, seed: int = 0):
+def make_env(num_envs: int, device: str = "cuda:0", cameras: bool = False, seed: int = 0,
+             substeps: int = 8, lean: bool = True):
+    """Build the env. Control rate is fixed at 15 Hz; physics dt = 1 / (15 * substeps).
+
+    lean=True drops RoboLab's eval machinery that training does not need and that dominates step time
+    (profiled at 64 envs: pairwise object-object contact sensors ~25%, recorders ~12%): only the
+    gripper-vs-all-fruits batch contact sensor is kept, and recorders are disabled.
+    """
     from robolab.constants import TASK_DIR
     from robolab.core.environments.factory import auto_discover_and_create_cfgs
     from robolab.core.environments.runtime import create_env
     from robolab.core.observations.observation_utils import generate_obs_cfg
     from robolab.robots.droid import DroidCfg, DroidRelIKActionCfg, ProprioceptionObservationCfg, contact_gripper
     from robolab.variations.lighting import SphereLightCfg
+
+    robot_cfg = DroidCfg
+    if not cameras:
+        from isaaclab.utils import configclass
+
+        @configclass
+        class DroidNoCamCfg(DroidCfg):
+            wrist_cam = None  # DroidCfg always attaches a wrist camera; drop it for camera-free training
+
+        robot_cfg = DroidNoCamCfg
 
     camera_cfg = []
     obs_groups = {"proprio_obs": ProprioceptionObservationCfg()}
@@ -35,25 +52,46 @@ def make_env(num_envs: int, device: str = "cuda:0", cameras: bool = False, seed:
         obs_groups["image_obs"] = generate_image_obs_from_cameras(camera_cfg)()
     ObservationCfg = generate_obs_cfg(obs_groups)
 
-    cfgs = auto_discover_and_create_cfgs(
+    auto_discover_and_create_cfgs(
         task_dir=TASK_DIR,
         tasks=TASK_FILE,
         env_prefix="Icl",
         env_postfix="",
         observations_cfg=ObservationCfg(),
         actions_cfg=DroidRelIKActionCfg(),
-        robot_cfg=DroidCfg,
+        robot_cfg=robot_cfg,
         camera_cfg=camera_cfg,
         lighting_cfg=SphereLightCfg,
         background_cfg=None,
         contact_gripper=contact_gripper,
-        dt=1 / 120,
-        render_interval=8,
-        decimation=8,  # 15 Hz control
+        dt=1 / (15 * substeps),
+        render_interval=substeps,
+        decimation=substeps,  # 15 Hz control
         seed=seed,
     )
-    name = list(cfgs.keys())[0]
-    env, env_cfg = create_env(name, device=device, num_envs=num_envs, use_fabric=True, seed=seed)
+    name = "IclFruitsBinTask"  # env_prefix + task class name, as registered with gym
+    if not lean:
+        return create_env(name, device=device, num_envs=num_envs, use_fabric=True, seed=seed)
+
+    # Same as runtime.create_env's string path, with the config trimmed before the env is built.
+    import carb
+    import gymnasium as gym
+    import omni.usd
+    from isaaclab.managers import RecorderManagerBaseCfg
+
+    from robolab.core.environments.config import parse_env_cfg
+    from robolab.core.utils.isaaclab_compat import prepare_env_cfg
+
+    omni.usd.get_context().new_stage()
+    carb.settings.get_settings().set_bool("/isaaclab/render/rtx_sensors", False)
+    env_cfg = parse_env_cfg(name, device=device, seed=seed, num_envs=num_envs, use_fabric=True)
+    keep = {"gripper__all_objs"}
+    for key in list(vars(env_cfg.scene).keys()):
+        if "__" in key and key not in keep:
+            setattr(env_cfg.scene, key, None)
+    env_cfg.recorders = RecorderManagerBaseCfg()
+    prepare_env_cfg(env_cfg)
+    env = gym.make(name, cfg=env_cfg).unwrapped
     return env, env_cfg
 
 

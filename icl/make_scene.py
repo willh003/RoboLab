@@ -16,14 +16,14 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / "assets/scenes/base_empty.usda"
 OUT = ROOT / "assets/scenes/icl_fruits_bin.usda"
 
-# (prim name, payload relative to assets/scenes/)
+# (prim name, payload relative to assets/scenes/[, scale])
 OBJECTS = [
     ("lemon", "../objects/fruits_veggies/lemon1.usd"),
     ("lime", "../objects/fruits_veggies/lime.usd"),
     ("orange", "../objects/fruits_veggies/orange1.usd"),
     ("avocado", "../objects/fruits_veggies/avocado.usd"),
     ("red_onion", "../objects/fruits_veggies/red_onion.usd"),
-    ("apple", "../objects/objaverse/apple_02.usd"),
+    ("apple", "../objects/objaverse/apple_01.usd", "(0.01, 0.01, 0.01)"),  # objaverse mesh is in cm
 ]
 # 2 rows x 3 columns in front of the robot, left of the bin (robot base at origin, +x forward).
 GRID_X = (0.42, 0.56)
@@ -51,8 +51,9 @@ def main():
     text = BASE.read_text().replace('"./base_empty.usda"', '"./icl_fruits_bin.usda"')
     slots = [(x, y) for x in GRID_X for y in GRID_Y]
     body = prim("grey_bin", "../fixtures/grey_bin.usd", BIN_XYZ, scale="(0.007, 0.007, 0.007)")
-    for (name, payload), (x, y) in zip(OBJECTS, slots):
-        body += prim(name, payload, (x, y, OBJ_Z))
+    for obj, (x, y) in zip(OBJECTS, slots):
+        name, payload, *scale = obj
+        body += prim(name, payload, (x, y, OBJ_Z), scale=scale[0] if scale else None)
     # insert before the closing brace of the top-level "world" Xform (last line of the file)
     head, tail = text.rstrip().rsplit("}", 1)
     OUT.write_text(head + "\n" + body + "}" + tail + "\n")
