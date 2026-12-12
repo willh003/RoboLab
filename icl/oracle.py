@@ -41,7 +41,7 @@ from icl.restore import get_state, restore  # noqa: E402
 from isaaclab.utils.math import axis_angle_from_quat, quat_apply, quat_apply_inverse, quat_inv, quat_mul  # noqa: E402
 
 ACTION_SCALE = 0.5  # DroidRelIKActionCfg.arm_action.scale
-HOVER_Z = 0.30      # flange height for transport
+HOVER_Z = 0.40      # flange height for transport; carried fruit hangs ~0.15-0.2 below, must clear bin rim (0.155)
 
 
 def world_aabb(env, name):
