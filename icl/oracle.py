@@ -133,6 +133,11 @@ class Oracle:
         # dropped in transport: was lifted, still carrying, but object far below the gripper
         self.dropped |= self.lifted & (p == 4) & ((pos[:, 2] - obj[:, 2]) > 0.25)
         self.release_xy = torch.where(((p == 5) & (t == 0))[:, None], obj[:, :2], self.release_xy)
+        if os.environ.get("ICL_TRACE"):
+            e = int(os.environ["ICL_TRACE"])
+            jp = self.robot.data.joint_pos[e, :7]
+            print(f"TRACE p{int(p[e])} t{int(t[e])} flange {[round(v, 3) for v in pos[e].tolist()]} goal {[round(v, 3) for v in goal[e].tolist()]} "
+                  f"obj {[round(v, 3) for v in obj[e].tolist()]} q {[round(v, 2) for v in jp.tolist()]}")
         nxt = torch.where((p == 4) & ((dist < 0.015) | (t > 50)), 5, nxt)
         nxt = torch.where((p == 5) & (t > 15), 6, nxt)
         # diagnostics at phase transitions
