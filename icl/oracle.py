@@ -60,13 +60,16 @@ def world_aabb(env, name):
 
 
 def centroid_offsets(env):
-    """Per-fruit offset of the mesh bbox centre from the root, in the object frame (roots sit at mesh bases)."""
-    o = object_poses(env)[0]  # env 0, (n_obj, 7)
+    """Per-fruit offset of the mesh bbox centre from the root, in the object frame (roots sit at mesh bases).
+
+    With fabric on, USD keeps the authored poses, so compare the USD bbox against the authored default root state.
+    """
     offs = []
-    for i, f in enumerate(FRUITS):
+    for f in FRUITS:
         lo_, hi_ = world_aabb(env, f)
         c = ((lo_ + hi_) / 2).to(env.device)
-        offs.append(quat_apply_inverse(env.scene[f].data.root_quat_w[0:1], (c - o[i, :3])[None])[0])
+        d = env.scene[f].data.default_root_state[0]
+        offs.append(quat_apply_inverse(d[None, 3:7], (c - d[:3])[None])[0])
     return torch.stack(offs)  # (n_obj, 3)
 
 
