@@ -19,7 +19,7 @@ from isaaclab.app import AppLauncher
 parser = argparse.ArgumentParser()
 parser.add_argument("--num_envs", type=int, default=64)
 parser.add_argument("--substeps", type=int, default=4)
-parser.add_argument("--steps", type=int, default=220)
+parser.add_argument("--steps", type=int, default=300)
 parser.add_argument("--grasp_dz", type=float, default=0.13, help="flange height above fruit centre at grasp")
 parser.add_argument("--min_flange_z", type=float, default=0.17, help="floor on flange height (fingertips ~0.163 below)")
 parser.add_argument("--close_steps", type=int, default=15)
@@ -125,7 +125,7 @@ class Oracle:
 
         # phase transitions
         nxt = p.clone()
-        nxt = torch.where((p == 0) & ((dist < 0.01) | (t > 40)), 1, nxt)
+        nxt = torch.where((p == 0) & ((dist < 0.01) | (t > 60)), 1, nxt)
         nxt = torch.where((p == 1) & ((dist < 0.006) | (t > 30)), 2, nxt)
         nxt = torch.where((p == 2) & (t > args.close_steps), 3, nxt)
         nxt = torch.where((p == 3) & ((dist < 0.02) | (t > 30)), 4, nxt)
@@ -138,7 +138,7 @@ class Oracle:
             jp = self.robot.data.joint_pos[e, :7]
             print(f"TRACE p{int(p[e])} t{int(t[e])} flange {[round(v, 3) for v in pos[e].tolist()]} goal {[round(v, 3) for v in goal[e].tolist()]} "
                   f"obj {[round(v, 3) for v in obj[e].tolist()]} q {[round(v, 2) for v in jp.tolist()]}")
-        nxt = torch.where((p == 4) & ((dist < 0.015) | (t > 50)), 5, nxt)
+        nxt = torch.where((p == 4) & ((dist < 0.015) | (t > 100)), 5, nxt)
         nxt = torch.where((p == 5) & (t > 15), 6, nxt)
         # diagnostics at phase transitions
         fj = self.robot.data.joint_pos[:, self.robot.data.joint_names.index("finger_joint")] / (torch.pi / 4)
@@ -149,7 +149,7 @@ class Oracle:
         self.timer = torch.where(nxt != p, 0, t + 1)
         self.phase = nxt
 
-        dpos = err.clamp(-0.02, 0.02)
+        dpos = err.clamp(-0.05, 0.05)  # arm tracks only ~25-30% of a commanded delta per step
         drot = axis_angle_from_quat(quat_mul(self.q0, quat_inv(quat))).clamp(-0.1, 0.1)
         grip = ((p >= 2) & (p <= 4)).float()[:, None]
         hold = (p == 2) | (p >= 5)
