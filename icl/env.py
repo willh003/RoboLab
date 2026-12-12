@@ -14,7 +14,8 @@ FRUITS = ["lemon", "lime", "orange", "avocado", "red_onion", "apple"]
 CONTAINER = "grey_bin"
 
 # Per-episode layout: fruits are assigned to a random permutation of these nominal slots plus xy jitter.
-SLOTS_XY = torch.tensor([[x, y] for x in (0.40, 0.55) for y in (0.30, 0.16, 0.02)])
+# y kept >=0.08 so the open gripper clears the bin rim (y=-0.06) on the nearest row
+SLOTS_XY = torch.tensor([[x, y] for x in (0.40, 0.55) for y in (0.34, 0.21, 0.08)])
 JITTER = 0.03
 
 
