@@ -4,6 +4,7 @@ The caller must start the app first (AppLauncher) and then call make_env().
 Robot: DROID (Franka + Robotiq 2F-85), relative IK actions (dx, dy, dz, droll, dpitch, dyaw, grip).
 No cameras unless cameras=True (language experiment runs camera-free).
 """
+import os
 from pathlib import Path
 
 import torch
@@ -85,11 +86,24 @@ def make_env(num_envs: int, device: str = "cuda:0", cameras: bool = False, seed:
     omni.usd.get_context().new_stage()
     carb.settings.get_settings().set_bool("/isaaclab/render/rtx_sensors", False)
     env_cfg = parse_env_cfg(name, device=device, seed=seed, num_envs=num_envs, use_fabric=True)
-    keep = {"gripper__all_objs"}
+    # No contact sensors at all: the gripper-vs-fruits filtered sensor crashes PhysX setup (malloc: invalid
+    # size) at >=512 envs. Grasp/lift are detected from gripper closure + object height instead.
+    keep = {"gripper__all_objs"} if os.environ.get("ICL_CONTACT") else set()
     for key in list(vars(env_cfg.scene).keys()):
         if "__" in key and key not in keep:
             setattr(env_cfg.scene, key, None)
     env_cfg.recorders = RecorderManagerBaseCfg()
+    env_cfg.scene.env_spacing = float(os.environ.get("ICL_SPACING", env_cfg.scene.env_spacing))
+    # RoboLab's PhysX buffers are sized for eval at a few envs. At 1024 envs the rigid patch buffer
+    # overflowed (needed ~467k > 2^18 default; ~450 patches/env) and fruits fell through the table.
+    physx = getattr(env_cfg.sim, "physx", None) or env_cfg.sim.physics
+    per_env = 2048
+    cap = 1 << max(20, (num_envs * per_env - 1).bit_length())
+    physx.gpu_max_rigid_patch_count = cap
+    physx.gpu_max_rigid_contact_count = cap
+    physx.gpu_found_lost_pairs_capacity = cap
+    physx.gpu_found_lost_aggregate_pairs_capacity = cap
+    physx.gpu_total_aggregate_pairs_capacity = cap
     prepare_env_cfg(env_cfg)
     env = gym.make(name, cfg=env_cfg).unwrapped
     return env, env_cfg

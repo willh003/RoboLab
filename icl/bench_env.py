@@ -40,6 +40,8 @@ for _ in range(30):  # settle
     env.step(zero)
 p = object_poses(u)
 print("fruit z after settle (min/mean/max):", p[..., 2].min().item(), p[..., 2].mean().item(), p[..., 2].max().item())
+fallen = (p[..., 2] < -0.1).any(dim=1).nonzero().flatten().tolist()
+print(f"envs with a fallen fruit: {len(fallen)}/{args.num_envs}; first {fallen[:10]} last {fallen[-10:]}")
 print("per-fruit mean xy:", {n: [round(v, 3) for v in p[:, i, :2].mean(0).tolist()] for i, n in enumerate(FRUITS)})
 
 torch.cuda.synchronize()

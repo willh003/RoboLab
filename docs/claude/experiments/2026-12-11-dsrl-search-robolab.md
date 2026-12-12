@@ -44,13 +44,29 @@ train-time corruption kernel.
 
 ## Steps
 - [x] Scene file generated
-- [ ] Settle the scene and screenshot it; check the objects are graspable
-- [ ] Lean Isaac Lab env with GT-state obs, many envs, no cameras; measure throughput; exact restore
+- [x] Lean Isaac Lab env with GT-state obs, many envs, no cameras; throughput measured (below)
+- [ ] Screenshot the scene; check the objects are graspable; exact restore
 - [ ] Scripted oracle; success rate per object
 - [ ] Demos -> flow pretraining -> steerability diagnostic (as in ManiSkill)
 - [ ] Language commands + classifier gate
 - [ ] DSRL PPO with K attempts (language)
 - [ ] Lighting: cameras + crops + presets
+
+## Env throughput (`icl/bench_env.py`, RTX 5090, random small actions, 15 Hz control)
+| config | envs | env-steps/s | notes |
+|---|---|---|---|
+| RoboLab default (37 pairwise contact sensors, recorders), 8 substeps | 16 / 64 | 139 / 471 | 256 hung at sim start |
+| lean: gripper batch contact sensor only, no recorders, 8 substeps | 64 | 727 | |
+| lean, 4 substeps (dt 1/60) | 64 / 256 | 1337 / 4258 | |
+| lean, 4 substeps, **no contact sensors** | **512** | **6232** | clean, no fallen fruits; **use this** |
+| same | 1024 | 7695 | 704/1024 envs drop fruits through the table, silently, deterministic, not env spacing |
+| same | 2048 | — | `malloc(): invalid size` at sim start |
+
+- Profile at 64 envs (RoboLab default): PhysX fetch_results 53%, contact sensors 25%, recorders 12%.
+- The gripper-vs-fruits filtered contact sensor crashes PhysX setup at >=512 envs (`malloc(): invalid size`), so there are
+  no contact sensors. Grasp and lift are detected from gripper closure + object height.
+- PhysX GPU buffers are scaled with num_envs. Before that, 1024 envs overflowed the patch buffer (~450 patches/env).
+- Still to check: grasp stability at 4 substeps (RoboLab uses 8).
 
 ## Side run
 pi0.5 on `RubiksCubeAndBananaTask` (user request): `output/rubiks_banana_pi05_test/`.
