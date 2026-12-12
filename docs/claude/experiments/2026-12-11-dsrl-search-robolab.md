@@ -45,8 +45,8 @@ train-time corruption kernel.
 ## Steps
 - [x] Scene file generated
 - [x] Lean Isaac Lab env with GT-state obs, many envs, no cameras; throughput measured (below)
-- [ ] Screenshot the scene; check the objects are graspable; exact restore
-- [ ] Scripted oracle; success rate per object
+- [x] Screenshot the scene; check the objects are graspable; exact restore
+- [x] Scripted oracle; success rate per object (94% at 64 envs; see `icl/README.md`)
 - [ ] Demos -> flow pretraining -> steerability diagnostic (as in ManiSkill)
 - [ ] Language commands + classifier gate
 - [ ] DSRL PPO with K attempts (language)
@@ -58,7 +58,8 @@ train-time corruption kernel.
 | RoboLab default (37 pairwise contact sensors, recorders), 8 substeps | 16 / 64 | 139 / 471 | 256 hung at sim start |
 | lean: gripper batch contact sensor only, no recorders, 8 substeps | 64 | 727 | |
 | lean, 4 substeps (dt 1/60) | 64 / 256 | 1337 / 4258 | |
-| lean, 4 substeps, **no contact sensors** | **512** | **6232** | clean, no fallen fruits; **use this** |
+| lean, 4 substeps, no contact sensors | 512 | 6232 | clean physics in the bench, but **4 substeps is unstable**: the Robotiq finger joint explodes during grasps |
+| lean, **8 substeps**, no contact sensors | 256 / **512** | 2458 / **4288** | stable grasps; **use this**. Startup at 512 is flaky: 1 of 3 runs succeeded (1 malloc crash, 1 hang) |
 | same | 1024 | 7695 | 704/1024 envs drop fruits through the table, silently, deterministic, not env spacing |
 | same | 2048 | — | `malloc(): invalid size` at sim start |
 
@@ -66,7 +67,12 @@ train-time corruption kernel.
 - The gripper-vs-fruits filtered contact sensor crashes PhysX setup at >=512 envs (`malloc(): invalid size`), so there are
   no contact sensors. Grasp and lift are detected from gripper closure + object height.
 - PhysX GPU buffers are scaled with num_envs. Before that, 1024 envs overflowed the patch buffer (~450 patches/env).
-- Still to check: grasp stability at 4 substeps (RoboLab uses 8).
+- Grasp stability: at 4 substeps the finger joint blew up (about −1e6 rad) in roughly 1 in 64 oracle rollouts and threw
+  fruits kilometres away. At 8 substeps there were no blow-ups in 64×4 rollouts. **Use 8 substeps.**
+- The 512-env startup is flaky (malloc crash or hang at "Starting the simulation"), independent of substeps.
+  Training launchers must watchdog startup (kill after ~3 min without a first step) and retry, or use 256 envs.
+- Exact restore (`icl/restore.py`): poses match exactly right after a restore. Replaying the same oracle reproduces
+  95–100% of outcomes, with a median final-position difference of about 2e-5 m (grasp contacts are chaotic).
 
 ## Side run
 pi0.5 on `RubiksCubeAndBananaTask` (user request): `output/rubiks_banana_pi05_test/`.
