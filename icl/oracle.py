@@ -102,6 +102,8 @@ class Oracle:
         self.d_close = torch.zeros(n, 3, device=dev)
         self.t_desc = torch.zeros(n, dtype=torch.long, device=dev)
         self.grip_closed = torch.zeros(n, device=dev)
+        self.dropped = torch.zeros(n, dtype=torch.bool, device=dev)
+        self.release_xy = torch.zeros(n, 2, device=dev)
 
     def act(self):
         env, n = self.env, self.env.num_envs
@@ -128,6 +130,9 @@ class Oracle:
         nxt = torch.where((p == 2) & (t > args.close_steps), 3, nxt)
         nxt = torch.where((p == 3) & ((dist < 0.02) | (t > 30)), 4, nxt)
         self.lifted |= (p == 3) & (obj[:, 2] > self.z0 + 0.08)
+        # dropped in transport: was lifted, still carrying, but object far below the gripper
+        self.dropped |= self.lifted & (p == 4) & ((pos[:, 2] - obj[:, 2]) > 0.25)
+        self.release_xy = torch.where(((p == 5) & (t == 0))[:, None], obj[:, :2], self.release_xy)
         nxt = torch.where((p == 4) & ((dist < 0.015) | (t > 50)), 5, nxt)
         nxt = torch.where((p == 5) & (t > 15), 6, nxt)
         # diagnostics at phase transitions
@@ -207,6 +212,11 @@ for i, f in enumerate(FRUITS):
     m = target == i
     print(f"  {f:10s} flange-obj at close {[round(v, 3) for v in oracle.d_close[m].mean(0).tolist()]} "
           f"descend steps {oracle.t_desc[m].float().mean():.1f} grip at lift {oracle.grip_closed[m].mean():.2f} z0 {oracle.z0[m].mean():.3f}")
+fail = oracle.lifted & ~succ1
+print(f"lifted but failed: {int(fail.sum())}; of those dropped in transport {int((fail & oracle.dropped).sum())}")
+for e in fail.nonzero().flatten().tolist()[:8]:
+    print(f"  env {e} {FRUITS[target[e]]}: dropped {bool(oracle.dropped[e])} obj xy at release {[round(v, 3) for v in oracle.release_xy[e].tolist()]} "
+          f"final {[round(v, 3) for v in end1[e, target[e], :3].tolist()]}")
 print("final phase counts", torch.bincount(oracle.phase, minlength=7).tolist())
 
 if args.cameras and args.out:
