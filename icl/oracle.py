@@ -20,7 +20,9 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--num_envs", type=int, default=64)
 parser.add_argument("--substeps", type=int, default=4)
 parser.add_argument("--steps", type=int, default=220)
-parser.add_argument("--grasp_dz", type=float, default=0.14, help="flange height above fruit centre at grasp")
+parser.add_argument("--grasp_dz", type=float, default=0.13, help="flange height above fruit centre at grasp")
+parser.add_argument("--min_flange_z", type=float, default=0.17, help="floor on flange height (fingertips ~0.163 below)")
+parser.add_argument("--close_steps", type=int, default=15)
 parser.add_argument("--cameras", action="store_true")
 parser.add_argument("--out", type=str, default="")
 parser.add_argument("--seed", type=int, default=0)
@@ -36,7 +38,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from icl.env import FRUITS, CONTAINER, make_env, object_poses, randomize_layout  # noqa: E402
 from icl.restore import get_state, restore  # noqa: E402
 
-from isaaclab.utils.math import axis_angle_from_quat, quat_inv, quat_mul  # noqa: E402
+from isaaclab.utils.math import axis_angle_from_quat, quat_apply, quat_apply_inverse, quat_inv, quat_mul  # noqa: E402
 
 ACTION_SCALE = 0.5  # DroidRelIKActionCfg.arm_action.scale
 HOVER_Z = 0.30      # flange height for transport
@@ -57,11 +59,29 @@ def world_aabb(env, name):
     return lo, hi
 
 
+def centroid_offsets(env):
+    """Per-fruit offset of the mesh bbox centre from the root, in the object frame (roots sit at mesh bases)."""
+    o = object_poses(env)[0]  # env 0, (n_obj, 7)
+    offs = []
+    for i, f in enumerate(FRUITS):
+        lo_, hi_ = world_aabb(env, f)
+        c = ((lo_ + hi_) / 2).to(env.device)
+        offs.append(quat_apply_inverse(env.scene[f].data.root_quat_w[0:1], (c - o[i, :3])[None])[0])
+    return torch.stack(offs)  # (n_obj, 3)
+
+
+def object_centres(env, offs):
+    p = object_poses(env)
+    n, k = p.shape[:2]
+    q = torch.stack([env.scene[f].data.root_quat_w for f in FRUITS], 1)
+    return p[..., :3] + quat_apply(q.reshape(-1, 4), offs[None].expand(n, k, 3).reshape(-1, 3)).reshape(n, k, 3)
+
+
 class Oracle:
     """Vectorized phase machine. Phases: 0 pregrasp, 1 descend, 2 close, 3 lift, 4 transport, 5 release, 6 done."""
 
-    def __init__(self, env, target_idx, bin_xy, grasp_dz):
-        self.env, self.target, self.bin_xy, self.grasp_dz = env, target_idx, bin_xy, grasp_dz
+    def __init__(self, env, target_idx, bin_xy, offs):
+        self.env, self.target, self.bin_xy, self.offs = env, target_idx, bin_xy, offs
         self.robot = env.scene["robot"]
         self.ee = self.robot.data.body_names.index("base_link")
         n = env.num_envs
@@ -74,7 +94,7 @@ class Oracle:
     def reset(self):
         self.phase.zero_(); self.timer.zero_(); self.lifted.zero_()
         self.q0 = self.robot.data.body_quat_w[:, self.ee].clone()
-        self.z0 = object_poses(self.env)[torch.arange(self.env.num_envs), self.target, 2].clone()
+        self.z0 = object_centres(self.env, self.offs)[torch.arange(self.env.num_envs), self.target, 2].clone()
         n, dev = self.env.num_envs, self.env.device
         self.d_close = torch.zeros(n, 3, device=dev)
         self.t_desc = torch.zeros(n, dtype=torch.long, device=dev)
@@ -85,11 +105,11 @@ class Oracle:
         ar = torch.arange(n, device=env.device)
         pos = self.robot.data.body_pos_w[:, self.ee] - env.scene.env_origins
         quat = self.robot.data.body_quat_w[:, self.ee]
-        obj = object_poses(env)[ar, self.target, :3]
+        obj = object_centres(env, self.offs)[ar, self.target]
         p, t = self.phase, self.timer
 
         goal = pos.clone()
-        grasp = obj.clone(); grasp[:, 2] += self.grasp_dz
+        grasp = obj.clone(); grasp[:, 2] = (grasp[:, 2] + args.grasp_dz).clamp(min=args.min_flange_z)
         pre = grasp.clone(); pre[:, 2] += 0.12
         lift = pos.clone(); lift[:, 2] = HOVER_Z
         over_bin = torch.cat([self.bin_xy.expand(n, 2), torch.full((n, 1), HOVER_Z, device=env.device)], 1)
@@ -102,7 +122,7 @@ class Oracle:
         nxt = p.clone()
         nxt = torch.where((p == 0) & ((dist < 0.01) | (t > 40)), 1, nxt)
         nxt = torch.where((p == 1) & ((dist < 0.006) | (t > 30)), 2, nxt)
-        nxt = torch.where((p == 2) & (t > 10), 3, nxt)
+        nxt = torch.where((p == 2) & (t > args.close_steps), 3, nxt)
         nxt = torch.where((p == 3) & ((dist < 0.02) | (t > 30)), 4, nxt)
         self.lifted |= (p == 3) & (obj[:, 2] > self.z0 + 0.08)
         nxt = torch.where((p == 4) & ((dist < 0.015) | (t > 50)), 5, nxt)
@@ -161,7 +181,9 @@ print("flange pos", (robot.data.body_pos_w[0, ee] - env.scene.env_origins[0]).to
 
 target = ids % len(FRUITS)
 bin_xy = ((lo[:2] + hi[:2]) / 2)[None]
-oracle = Oracle(env, target, bin_xy, args.grasp_dz)
+offs = centroid_offsets(env)
+print("centroid offsets (obj frame):", {f: [round(v, 3) for v in offs[i].tolist()] for i, f in enumerate(FRUITS)})
+oracle = Oracle(env, target, bin_xy, offs)
 state0 = get_state(env)
 start = object_poses(env)
 
