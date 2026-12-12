@@ -85,7 +85,21 @@ OMNI_KIT_ACCEPT_EULA=YES python -u icl/oracle.py --headless --num_envs 64 --subs
 OMNI_KIT_ACCEPT_EULA=YES python -u icl/oracle.py --headless --enable_cameras --cameras --num_envs 6 --out <dir>
 ```
 
-Status: lifts 83% of fruits, puts 48% in the bin (64 envs, 8 substeps); tuning is still in progress.
+**Status** (64 envs, 8 substeps, 300 steps = 20 s): 94% of target fruits end in the bin and 95% are lifted.
+Per fruit: lemon, orange and apple 100%; lime 91%; red onion 90%; avocado 82%. Only 1.6% of envs move
+another fruit by more than 3 cm. A full pick-and-place takes about 150–200 control steps.
+
+Lessons from tuning (each one cost real success):
+- **Aim at the mesh centroid, not the root.** Fruit roots are at the mesh base.
+- **Keep the slot grid at y ≥ 0.08** (with ±3 cm jitter). Closer to the bin, the open fingers caught the
+  bin rim and lifted the bin.
+- **Carry at flange z = 0.40.** The carried fruit hangs about 0.15–0.2 m below the flange; at 0.30 it
+  snagged on the bin wall (rim at z 0.155).
+- **The arm tracks only ~25–30% of a commanded delta per step** (relative IK with stiff PD), so about
+  6 mm per step at a 2 cm command. The oracle commands up to 5 cm per step (action 0.1), which takes about
+  1.5–2 cm per step in practice. A learned policy's action scale should account for this.
+- **Grasp:** the flange sits 0.13 m above the fruit centre, clamped to ≥ 0.17 m so the fingertips stay
+  off the table. Close for 15 steps before lifting.
 
 ## Throughput and stability
 
