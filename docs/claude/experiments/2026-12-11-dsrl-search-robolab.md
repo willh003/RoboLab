@@ -47,7 +47,7 @@ train-time corruption kernel.
 - [x] Lean Isaac Lab env with GT-state obs, many envs, no cameras; throughput measured (below)
 - [x] Screenshot the scene; check the objects are graspable; exact restore
 - [x] Scripted oracle; success rate per object (94% at 64 envs; see `icl/README.md`)
-- [ ] Demos -> flow pretraining -> steerability diagnostic (as in ManiSkill)
+- [x] Demos -> flow pretraining -> steerability diagnostic (as in ManiSkill)
 - [x] Language commands + classifier gate (results below)
 - [ ] DSRL PPO with K attempts (language)
 - [ ] Lighting: cameras + crops + presets
@@ -68,6 +68,36 @@ train-time corruption kernel.
 - **Training.** 60k iterations, batch 2048, EMA. Takes 76 s on the 5090.
 - **Loss.** Val CFM .096 (ManiSkill clutter no-LoLip: .082).
 - **Checkpoint.** `output/icl/runs/flow-fruits-s0/`.
+
+### Steerability (`icl/eval_flow.py`)
+Setup: 256 envs in groups of 16 sharing a layout, single 200-step attempts, random target.
+
+| flow | w policy | any fruit placed | success | distinct fruits / layout |
+|---|---|---|---|---|
+| H=4 | random w per chunk | .21–.26 | .04 | 2.1–2.5 |
+| H=4 | one random w per attempt | .06 | .02 | 0.75 |
+| H=4 | w = 0 | .10 | .01 | 0.1 |
+| H=4 | oracle-steered, best of 16 by first action | .69 | .64 | 4.8 |
+| **H=4** | **oracle-steered, best of 64** | **.94** | **.93** | **5.6** |
+| H=8 | oracle-steered, best of 16 | .47 | .34 | 3.6 |
+
+- **The H=4 flow is fully steerable to oracle level** (scripted oracle without noise: .94).
+- **Unguided, it rarely finishes.** An attempt is about 30 chunk decisions (vs about 6 on PickClutter).
+- **Holding one w for the whole attempt is worse still**, because the w-to-fruit mapping depends on the state.
+- **Consequence for PPO.** The init policy is the random-w flow, so init perf ≈ .04: low, as for the LoLip-50 flow on
+  PickClutter. The Φ shaping has to carry early learning.
+- **H=8 loses steerability**, so H=4 is kept.
+
+## Step: DSRL (`icl/meta_env.py`, `icl/dsrl.py`) — 2026-12-13
+- **Port.** Ported from `dsrl_clutter.py`: SMDP PPO over chunk decisions, asymmetric critic (true target), probe, forced K = 4.
+- **Reward.** r = Φ per step + (success + Φ_end at a failed last attempt) / (1 − γ), with γ = .98.
+  Φ = (reach + lift + lift·over-bin) / 3 towards the true target.
+- **Cue encoder.** Frozen MiniLM embedding → learned MLP (384 → 256 → 128). History: TFEnc over the feedback tokens
+  [placed-fruit one-hot | timeout | success].
+- **Eval.** Deterministic (w = mean), clean cues, all envs × K attempts, on train / test (knowledge) / test_shift (foreign).
+- **Smoke test** (64 envs, 92k steps): runs end to end; perf ≈ .05 at init.
+- **Main run.** `dsrl-fruits-hist-corrupt-mask-s0`: 512 envs, 50M steps, kernel = text masking.
+  Masking was picked over embedding noise because the gate shows it creates real ambiguity over the whole α range.
 
 ## Step: language cues + gate (`icl/commands.py`, `icl/cue_bank.py`)
 - **Expressions.** 5 per fruit per type, each wrapped in 8 instruction templates.
