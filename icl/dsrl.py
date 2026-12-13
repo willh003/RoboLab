@@ -39,6 +39,8 @@ p.add_argument("--max_grad_norm", type=float, default=0.5)
 p.add_argument("--target_kl", type=float, default=0.1)
 p.add_argument("--shaping", type=float, default=1.0)
 p.add_argument("--reward", default="diff", choices=["diff", "level"])
+p.add_argument("--init", default=None, help="bc.pt from icl/bc_init.py (enc / hist / actor warm start)")
+p.add_argument("--init_logstd", type=float, default=0.0)
 p.add_argument("--critic_warmup_iters", type=int, default=5)
 p.add_argument("--eval_every", type=int, default=100)
 p.add_argument("--eval_n", type=int, default=512)
@@ -56,56 +58,15 @@ import time  # noqa: E402
 
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
-import torch.nn as nn  # noqa: E402
 import torch.nn.functional as F  # noqa: E402
-from torch.distributions import Normal  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from icl.env import make_env  # noqa: E402
 from icl.flow_policy import load_flow  # noqa: E402
+from icl.agent import DSRLAgent  # noqa: E402
 from icl.meta_env import CueSet, MetaEnv  # noqa: E402
-from icl.nets import TFEnc, mlp  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-
-class DSRLAgent(nn.Module):
-    def __init__(self, flow, cue_dim, N, td, K, hist, noise_max=2.0):
-        super().__init__()
-        self._flow = [flow]  # frozen, kept out of state_dict
-        self.N, self.K, self.H, self.A = N, K, flow.H, flow.act_dim
-        self.noise_max = noise_max
-        self.enc = nn.Sequential(nn.Linear(cue_dim, 256), nn.Tanh(), nn.Linear(256, 128), nn.Tanh())
-        self.hist = TFEnc(td, K) if hist else None
-        cd = flow.cond_dim
-        self.feat_dim = 128 + (self.hist.out + 1 if hist else 0)
-        self.actor = mlp(cd + self.feat_dim, self.H * self.A, out_std=0.01)
-        self.logstd = nn.Parameter(torch.zeros(1, self.H * self.A))
-        self.critic = mlp(cd + N + 1 + K * td, 1, out_std=1.0)
-        self.probe = mlp(self.feat_dim, N, n=2, out_std=0.01)
-
-    @property
-    def flow(self):
-        return self._flow[0]
-
-    def feat(self, cue, tok, k):
-        z = [self.enc(cue)]
-        if self.hist is not None:
-            z += [self.hist(tok, k), (k.float() / self.K)[:, None]]
-        return torch.cat(z, -1)
-
-    def w_mean(self, obs, tfrac, cue, tok, k):
-        f = self.feat(cue, tok, k)
-        return self.actor(torch.cat([self.flow.cond(obs, tfrac), f], -1)), self.probe(f.detach())
-
-    def dist(self, mean):
-        return Normal(mean, self.logstd.expand_as(mean).exp())
-
-    def value(self, obs, priv, tfrac, kfrac, tok):
-        return self.critic(torch.cat([self.flow.cond(obs, tfrac), priv, kfrac[:, None], tok.flatten(1)], -1)).squeeze(-1)
-
-    def decode(self, obs, tfrac, w):
-        return self.flow.sample(obs, tfrac, w.clamp(-self.noise_max, self.noise_max).view(-1, self.H, self.A))
 
 
 class ChunkRunner:
@@ -184,7 +145,7 @@ def evaluate(agent, E, split):
 
 def main():
     variant = ("hist" if args.hist else "markov") + ("-corrupt" if args.train_noise else "")
-    args.name = args.name or f"dsrl-fruits-{variant}{'-mask' if args.kernel == 'mask' and args.train_noise else ''}-s{args.seed}"
+    args.name = args.name or f"dsrl-fruits-{variant}{'-mask' if args.kernel == 'mask' and args.train_noise else ''}{'-bc' if args.init else ''}-s{args.seed}"
     args.flow = args.flow or os.path.join(ROOT, "output", "icl", "runs", f"flow-fruits-s{args.seed}", "checkpoints", "final.pt")
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
@@ -207,6 +168,13 @@ def main():
     agent = DSRLAgent(flow, cues.split["train"][0].shape[1], E.N, E.TD, args.K, args.hist, args.noise_max).to(dev)
     print(f"flow {args.flow} (H {flow.H}, steps {flow.steps}), T_att {T_att}; trainable params "
           f"{sum(q.numel() for q in agent.parameters()) / 1e6:.2f}M", flush=True)
+    if args.init:
+        bc = torch.load(args.init, map_location=dev, weights_only=False)["agent"]
+        missing, unexpected = agent.load_state_dict(bc, strict=False)
+        assert not unexpected and all(k.startswith(("critic", "probe", "logstd")) for k in missing), (missing, unexpected)
+        print(f"warm start from {args.init}", flush=True)
+    with torch.no_grad():
+        agent.logstd.fill_(args.init_logstd)
     critic_p, probe_p = list(agent.critic.parameters()), list(agent.probe.parameters())
     skip = {id(q) for q in critic_p + probe_p}
     actor_p = [q for q in agent.parameters() if id(q) not in skip]
