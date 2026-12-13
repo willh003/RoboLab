@@ -48,9 +48,51 @@ train-time corruption kernel.
 - [x] Screenshot the scene; check the objects are graspable; exact restore
 - [x] Scripted oracle; success rate per object (94% at 64 envs; see `icl/README.md`)
 - [ ] Demos -> flow pretraining -> steerability diagnostic (as in ManiSkill)
-- [ ] Language commands + classifier gate
+- [x] Language commands + classifier gate (results below)
 - [ ] DSRL PPO with K attempts (language)
 - [ ] Lighting: cameras + crops + presets
+
+## Step: demos (`icl/collect_demos.py`) — 2026-12-13
+- **Episodes.** Single attempts, T_att = 200 control steps (13.3 s), uniform random target, 256 envs, 8 substeps.
+- **Noise.** The scripted oracle runs with exec noise 0.3 on its normalised arm actions; labels are the clean actions.
+- **Result.** 13,974 episodes at success .859 under that noise. Failures are timeouts: wrong-fruit placements are ≈0.
+- **Saved.** 12k successful episodes (1.44M steps; 1,200 val) at `output/icl/data/fruits_demos_s0.npz`.
+  - Episode length: mean 120, p95 150. Arm-action saturation 12%.
+  - Obs is 57-d (cue-blind): arm joints, gripper, flange pos + quat, and the 6 fruit centroids + quats in fixed order.
+- **Throughput.** About 1,260 env-steps/s; 25 min in total.
+- **Startup.** Isaac failed twice at 256 envs (one hang, one `malloc(): invalid size`) before the third try started;
+  `icl/launch_retry.sh` handled it.
+
+## Step: flow pretraining (`icl/train_flow.py`)
+- **Model.** Same as ManiSkill no-LoLip: residual MLP 512×4, rectified-flow CFM, H = 4 chunks, 10 Euler steps.
+- **Training.** 60k iterations, batch 2048, EMA. Takes 76 s on the 5090.
+- **Loss.** Val CFM .096 (ManiSkill clutter no-LoLip: .082).
+- **Checkpoint.** `output/icl/runs/flow-fruits-s0/`.
+
+## Step: language cues + gate (`icl/commands.py`, `icl/cue_bank.py`)
+- **Expressions.** 5 per fruit per type, each wrapped in 8 instruction templates.
+  - Types: name, appearance, knowledge (culinary use, idioms, facts) and foreign (es/fr/de/it/ja).
+  - "green" alone and "red" alone are never used: they are ambiguous between lime/avocado and apple/onion.
+- **Split.** Train = name + appearance (480 commands). Test = knowledge (240). test_shift = foreign (240).
+- **Encoder.** Frozen `all-MiniLM-L6-v2`, mean-pooled and L2-normalised (384-d).
+- **Gate:** a linear probe trained on train embeddings.
+
+| split | probe top-1 | nearest centroid |
+|---|---|---|
+| train | 1.00 | |
+| test (knowledge) | **.525** (orange .12, red onion 1.0) | .558 |
+| test_shift (foreign) | .387 | .396 |
+
+  Test sits at the bottom of the planned .5–.8 band; test_shift is the bigger shift.
+- **Corruption informativeness** (clean-trained probe on corrupted train cues):
+
+| α | .25 | .5 | .75 | .9 |
+|---|---|---|---|---|
+| text masking | .71 | .40 | .26 | .21 |
+| embedding noise (ε ~ N(0, I/384)) | 1.00 | .98 | .60 | .22 |
+
+  Masking degrades smoothly. Embedding noise barely matters below α ≈ .7, because random directions are nearly orthogonal
+  in 384-d. With α ~ U(0, 1), noise therefore makes fewer episodes truly ambiguous than masking does.
 
 ## Env throughput (`icl/bench_env.py`, RTX 5090, random small actions, 15 Hz control)
 | config | envs | env-steps/s | notes |
