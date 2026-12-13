@@ -38,6 +38,7 @@ p.add_argument("--vf_coef", type=float, default=0.5)
 p.add_argument("--max_grad_norm", type=float, default=0.5)
 p.add_argument("--target_kl", type=float, default=0.1)
 p.add_argument("--shaping", type=float, default=1.0)
+p.add_argument("--reward", default="diff", choices=["diff", "level"])
 p.add_argument("--critic_warmup_iters", type=int, default=5)
 p.add_argument("--eval_every", type=int, default=100)
 p.add_argument("--eval_n", type=int, default=512)
@@ -200,7 +201,8 @@ def main():
     T_att = torch.load(args.flow, map_location="cpu", weights_only=False).get("T_att", 200)
     cues = CueSet(torch.load(os.path.join(ROOT, "output", "icl", "data", "cues.pt"), weights_only=False), dev)
     env, _ = make_env(args.num_envs, substeps=8, seed=args.seed)
-    E = MetaEnv(env, cues, K=args.K, T_att=T_att, gamma=args.gamma, shaping=args.shaping, kernel=args.kernel, seed=args.seed)
+    E = MetaEnv(env, cues, K=args.K, T_att=T_att, gamma=args.gamma, shaping=args.shaping, kernel=args.kernel, seed=args.seed,
+                reward=args.reward)
     print("STARTED", flush=True)
     agent = DSRLAgent(flow, cues.split["train"][0].shape[1], E.N, E.TD, args.K, args.hist, args.noise_max).to(dev)
     print(f"flow {args.flow} (H {flow.H}, steps {flow.steps}), T_att {T_att}; trainable params "

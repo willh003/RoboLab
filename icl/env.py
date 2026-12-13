@@ -99,7 +99,7 @@ def make_env(num_envs: int, device: str = "cuda:0", cameras: bool = False, seed:
     # RoboLab's PhysX buffers are sized for eval at a few envs. At 1024 envs the rigid patch buffer
     # overflowed (needed ~467k > 2^18 default; ~450 patches/env) and fruits fell through the table.
     physx = getattr(env_cfg.sim, "physx", None) or env_cfg.sim.physics
-    per_env = 2048
+    per_env = 4096  # 2048 overflowed the contact buffer at 512 envs (needed ~1.05M > 2^20) -> CUDA crashes
     cap = 1 << max(20, (num_envs * per_env - 1).bit_length())
     physx.gpu_max_rigid_patch_count = cap
     physx.gpu_max_rigid_contact_count = cap

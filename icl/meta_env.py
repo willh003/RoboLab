@@ -10,8 +10,11 @@ Training cue corruption (per meta-episode alpha ~ U(0, alpha_max), shared by all
   kernel 'noise': e' = (1 - alpha) e + alpha * eps, eps ~ N(0, I / d)   (d = 384, same scale as a unit embedding)
   kernel 'mask' : each word of the command replaced by [MASK] w.p. alpha (precomputed in cue_bank, alpha on a 0.1 grid)
 Test cues are clean (alpha = 0): the test-time task is an MDP; the shift is in the expression type.
-Reward (as ManiSkill dsrl_clutter): r = shaping * Phi(s') while the episode continues,
-  + (1[success] + shaping * Phi_end * 1[episode ends without success on its last attempt]) / (1 - gamma)
+Reward ('diff', default): r = (1[success] + shaping * (gamma * Phi(s') - Phi(s))) / (1 - gamma), Phi(terminal) = 0
+  (potential-based shaping; s' is the post-restart state, so a timeout drops Phi and hovering is not rewarded).
+Reward ('level', ManiSkill dsrl_clutter; first run): r = shaping * Phi(s') while the episode continues
+  + (1[success] + shaping * Phi_end * 1[ends without success]) / (1 - gamma). Hacked: holding the target over
+  the bin until timeout earns ~ as much as success (timeouts -> 0.96, eval success -> 0 by 10M steps).
 Phi in [0, 1] = (reach + lift + lift * over-bin) / 3 towards the TRUE target.
 """
 import torch
@@ -43,8 +46,10 @@ class CueSet:
 
 
 class MetaEnv:
-    def __init__(self, env, cues: CueSet, K=4, T_att=200, gamma=0.98, shaping=1.0, kernel="noise", seed=0):
+    def __init__(self, env, cues: CueSet, K=4, T_att=200, gamma=0.98, shaping=1.0, kernel="noise", seed=0,
+                 reward="diff"):
         self.A = FruitsAttempts(env, T_att=T_att, seed=seed)
+        self.reward_mode = reward
         self.cues, self.K, self.T_att, self.gamma, self.shaping, self.kernel = cues, K, T_att, gamma, shaping, kernel
         self.n, self.dev, self.N = self.A.n, self.A.dev, N_OBJ
         self.TD = self.N + 2
@@ -113,6 +118,7 @@ class MetaEnv:
         return ~torch.isfinite(ob).all(1) | (c.abs() > 3).flatten(1).any(1) | (ob.abs() > 100).any(1)
 
     def step(self, a_norm):
+        phi_prev = self.phi.clone()
         o = self.A.step(a_norm)
         bad = self.blown_up()
         if bad.any():  # end the episode with zero reward and start a fresh one (or deactivate during eval)
@@ -148,9 +154,13 @@ class MetaEnv:
             else:
                 self.active[di] = False
         self.phi = self.potential()
-        fail_end = done & ~success
-        reward = self.shaping * self.phi * (~done).float() \
-            + (success.float() + self.shaping * phi_end * fail_end.float()) / (1 - self.gamma)
+        if self.reward_mode == "diff":  # potential-based (policy-invariant); Phi = 0 at episode end
+            phi_next = self.phi * (~done).float()
+            reward = (success.float() + self.shaping * (self.gamma * phi_next - phi_prev)) / (1 - self.gamma)
+        else:  # "level" (first run): hackable -- hovering the target over the bin until timeout ~ success
+            fail_end = done & ~success
+            reward = self.shaping * self.phi * (~done).float() \
+                + (success.float() + self.shaping * phi_end * fail_end.float()) / (1 - self.gamma)
         reward = reward * (self.active | done).float() * (~bad).float()
         return dict(reward=reward, success=success, ended=ended, done=done | bad, hit=hit,
                     timeout=timeout, k_before=k_before, blowup=bad)
