@@ -148,3 +148,13 @@ Setup: 256 envs in groups of 16 sharing a layout, single 200-step attempts, rand
 
 ## Side run
 pi0.5 on `RubiksCubeAndBananaTask` (user request): `output/rubiks_banana_pi05_test/`.
+
+### Run 1 (level shaping) failed: reward hack — 2026-12-13
+`dsrl-fruits-hist-corrupt-mask-s0-rlevel` (ManiSkill-style level shaping `r = Phi(s')` + `Phi_end/(1-gamma)` on failed ends):
+training perf@1 drifted .045 -> .004 while Phi rose .06 -> .13 and timeouts .67 -> .96; eval at 9.8M steps was 0.000 on every
+split. Holding the target over the bin until timeout earns about as much as placing it (and never risks dropping a wrong
+fruit). Fix: potential-based shaping `r = (1[success] + gamma*Phi(s') - Phi(s)) / (1-gamma)`, Phi(terminal)=0, with s' the
+post-restart state, so a timeout loses the accumulated Phi (`--reward diff`, now the default).
+Also: PhysX logged "Contact buffer overflow ... at least 1050438" (23x) at 512 envs (cap was 2^20); the two CUDA
+illegal-memory-access crashes are probably this. Contact/patch buffers doubled (per_env 4096 -> 2^21); no overflow since.
+Relaunched as `dsrl-fruits-hist-corrupt-mask-s0` (commit 21415c5).
