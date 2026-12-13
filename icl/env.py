@@ -94,6 +94,7 @@ def make_env(num_envs: int, device: str = "cuda:0", cameras: bool = False, seed:
         if "__" in key and key not in keep:
             setattr(env_cfg.scene, key, None)
     env_cfg.recorders = RecorderManagerBaseCfg()
+    env_cfg.episode_length_s = 1e7  # never let Isaac Lab auto-reset; episodes/attempts are managed by icl/attempts.py
     env_cfg.scene.env_spacing = float(os.environ.get("ICL_SPACING", env_cfg.scene.env_spacing))
     # RoboLab's PhysX buffers are sized for eval at a few envs. At 1024 envs the rigid patch buffer
     # overflowed (needed ~467k > 2^18 default; ~450 patches/env) and fruits fell through the table.
@@ -120,22 +121,31 @@ def object_poses(env) -> torch.Tensor:
     return torch.stack(out, dim=1)
 
 
-def randomize_layout(env, env_ids: torch.Tensor, generator: torch.Generator | None = None):
-    """Shuffle fruits over the nominal slots with xy jitter and random yaw; zero velocities."""
-    n = len(env_ids)
-    dev = env.device
+def sample_layout(n: int, generator: torch.Generator | None = None):
+    """Random permutation of the nominal slots + xy jitter + yaw for each fruit: (xy (n, k, 2), yaw (n, k))."""
     perm = torch.argsort(torch.rand(n, len(SLOTS_XY), generator=generator), dim=1)[:, : len(FRUITS)]
     xy = SLOTS_XY[perm] + (torch.rand(n, len(FRUITS), 2, generator=generator) * 2 - 1) * JITTER
     yaw = torch.rand(n, len(FRUITS), generator=generator) * 2 * torch.pi
-    xy, yaw = xy.to(dev), yaw.to(dev)
+    return xy, yaw
+
+
+def apply_layout(env, env_ids: torch.Tensor, xy, yaw, rest_z=None):
+    """Place fruits at (xy, yaw), upright, at rest height rest_z (k,) if given (else the authored drop height)."""
+    xy, yaw = xy.to(env.device), yaw.to(env.device)
     origins = env.scene.env_origins[env_ids]
     for i, name in enumerate(FRUITS):
         obj = env.scene[name]
         state = obj.data.default_root_state[env_ids].clone()
         state[:, 0:2] = xy[:, i] + origins[:, 0:2]
-        state[:, 2] = state[:, 2] + origins[:, 2]
+        state[:, 2] = (rest_z[i] if rest_z is not None else state[:, 2]) + origins[:, 2]
         state[:, 3] = torch.cos(yaw[:, i] / 2)
         state[:, 4:6] = 0.0
         state[:, 6] = torch.sin(yaw[:, i] / 2)
         state[:, 7:] = 0.0
         obj.write_root_state_to_sim(state, env_ids=env_ids)
+
+
+def randomize_layout(env, env_ids: torch.Tensor, generator: torch.Generator | None = None, rest_z=None):
+    """Shuffle fruits over the nominal slots with xy jitter and random yaw; zero velocities."""
+    xy, yaw = sample_layout(len(env_ids), generator)
+    apply_layout(env, env_ids, xy, yaw, rest_z)
