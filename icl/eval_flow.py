@@ -5,6 +5,7 @@ Envs come in groups of --group sharing one start layout. Single attempts (T_att 
 sampled every H steps (open loop within a chunk). Modes:
   random   : w ~ N(0, I) per chunk. Reports place rate (any fruit in bin), distribution of placed fruits (entropy),
              success w.r.t. a random target (~ place rate / 6), and distinct fruits placed per start layout.
+  fixed    : one w ~ N(0, I) per attempt, reused for every chunk (no mode switching between chunks).
   zero     : w = 0 per chunk.
   steered  : oracle steering. Per chunk, draw M candidate w's and keep the one whose first action is closest to the
              scripted oracle's action for a random target; success = target placed. Upper bound on what a noise
@@ -24,7 +25,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--ckpt", required=True)
 parser.add_argument("--num_envs", type=int, default=256)
 parser.add_argument("--group", type=int, default=16)
-parser.add_argument("--modes", default="random,zero,steered")
+parser.add_argument("--modes", default="random,fixed,zero,steered")
 parser.add_argument("--M", type=int, default=16, help="candidate w's per chunk for oracle steering")
 parser.add_argument("--seed", type=int, default=123)
 AppLauncher.add_app_launcher_args(parser)
@@ -62,6 +63,7 @@ def episode(mode, layout_gen):
     tgt = torch.randint(0, N_OBJ, (n,), device=dev)
     oracle.reset(ids, tgt)
     H = flow.H
+    w_fixed = torch.randn(n, H, 7, device=dev)
     buf = torch.zeros(n, H, 7, device=dev)
     hit = torch.full((n,), -2, dtype=torch.long, device=dev)
     active = torch.ones(n, dtype=torch.bool, device=dev)
@@ -71,6 +73,8 @@ def episode(mode, layout_gen):
             obs, tf = E.obs(), E.t_frac()
             if mode == "random":
                 buf = flow.sample(obs, tf)
+            elif mode == "fixed":  # one w per attempt, reused for every chunk
+                buf = flow.sample(obs, tf, w=w_fixed)
             elif mode == "zero":
                 buf = flow.sample(obs, tf, w=torch.zeros(n, H, 7, device=dev))
             else:
