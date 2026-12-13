@@ -41,7 +41,7 @@ p.add_argument("--shaping", type=float, default=1.0)
 p.add_argument("--critic_warmup_iters", type=int, default=5)
 p.add_argument("--eval_every", type=int, default=100)
 p.add_argument("--eval_n", type=int, default=512)
-p.add_argument("--ckpt_minutes", type=float, default=15)
+p.add_argument("--ckpt_minutes", type=float, default=5)
 p.add_argument("--resume", action=argparse.BooleanOptionalAction, default=True)
 p.add_argument("--seed", type=int, default=0)
 p.add_argument("--name", default=None)
@@ -285,8 +285,8 @@ def main():
         mb = max(1, B // args.num_minibatches)
         adv_n = (f_adv - f_adv.mean()) / (f_adv.std() + 1e-8)
         warm = it < args.critic_warmup_iters
-        clipfracs, kl_stop = [], False
-        approx_kl = pg = probe_acc = v_loss = torch.zeros((), device=dev)
+        clipfracs, probe_accs, kl_stop = [], [], False
+        approx_kl = pg = v_loss = torch.zeros((), device=dev)
         for _ in range(args.update_epochs):
             perm = torch.randperm(B, device=dev)
             for i0 in range(0, B, mb):
@@ -300,7 +300,7 @@ def main():
                     with torch.no_grad():
                         approx_kl = ((ratio - 1) - logratio).mean()
                         clipfracs.append(((ratio - 1.0).abs() > args.clip_coef).float().mean().item())
-                        probe_acc = (pl.argmax(-1) == f_tgt[j]).float().mean()
+                        probe_accs.append((pl.argmax(-1) == f_tgt[j]).float().mean().item())
                     a_ = adv_n[j]
                     pg = torch.max(-a_ * ratio, -a_ * ratio.clamp(1 - args.clip_coef, 1 + args.clip_coef)).mean()
                     loss = loss + pg + F.cross_entropy(pl, f_tgt[j])
@@ -324,7 +324,7 @@ def main():
             el = time.time() - t_start
             m = dict(step=gstep, sps=(it1 - it0) * T * n / el, v_loss=float(v_loss), pg_loss=float(pg),
                      approx_kl=float(approx_kl), clipfrac=float(np.mean(clipfracs)) if clipfracs else 0.0,
-                     probe_acc=float(probe_acc), logstd=agent.logstd.mean().item(),
+                     probe_acc=float(np.mean(probe_accs)) if probe_accs else 0.0, logstd=agent.logstd.mean().item(),
                      decisions_per_step=stats["dec"] / max(1, stats["nst"] * n), phi_mean=stats["phi"] / max(1, stats["nst"]),
                      train_timeout_frac=stats["to"] / max(1, stats["ends"]), reward_mean=b_r.mean().item(),
                      blowups_total=E.n_blowups)
