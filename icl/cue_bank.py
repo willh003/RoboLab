@@ -26,6 +26,8 @@ MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
 class Encoder:
     def __init__(self, dev="cpu"):
+        # the venv's torchaudio is built for a different CUDA than torch and breaks transformers' model imports
+        sys.modules.setdefault("torchaudio", None)
         from transformers import AutoModel, AutoTokenizer
         self.tok = AutoTokenizer.from_pretrained(MODEL)
         self.model = AutoModel.from_pretrained(MODEL).to(dev).eval()
