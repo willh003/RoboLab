@@ -12,7 +12,7 @@ from icl.scripted import Geometry, policy_obs, to_env_action
 
 
 class FruitsAttempts:
-    def __init__(self, env, T_att=300, seed=0, settle_steps=40):
+    def __init__(self, env, T_att=200, seed=0, settle_steps=40):
         self.env, self.T_att = env, T_att
         self.n, self.dev = env.num_envs, env.device
         self.gen = torch.Generator().manual_seed(seed)

@@ -19,7 +19,7 @@ from isaaclab.app import AppLauncher
 parser = argparse.ArgumentParser()
 parser.add_argument("--num_envs", type=int, default=256)
 parser.add_argument("--episodes", type=int, default=12000, help="successful episodes to keep")
-parser.add_argument("--T_att", type=int, default=300)
+parser.add_argument("--T_att", type=int, default=200)
 parser.add_argument("--exec_noise", type=float, default=0.3)
 parser.add_argument("--chunk", type=int, default=4)
 parser.add_argument("--val_frac", type=float, default=0.1)
@@ -38,7 +38,7 @@ from icl.env import make_env  # noqa: E402
 from icl.scripted import Oracle  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-out = args.out or os.path.join(ROOT, "logs", "icl", "data", f"fruits_demos_s{args.seed}.npz")
+out = args.out or os.path.join(ROOT, "output", "icl", "data", f"fruits_demos_s{args.seed}.npz")
 os.makedirs(os.path.dirname(out), exist_ok=True)
 torch.manual_seed(args.seed)
 
