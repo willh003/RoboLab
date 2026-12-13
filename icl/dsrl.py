@@ -326,7 +326,8 @@ def main():
                      approx_kl=float(approx_kl), clipfrac=float(np.mean(clipfracs)) if clipfracs else 0.0,
                      probe_acc=float(probe_acc), logstd=agent.logstd.mean().item(),
                      decisions_per_step=stats["dec"] / max(1, stats["nst"] * n), phi_mean=stats["phi"] / max(1, stats["nst"]),
-                     train_timeout_frac=stats["to"] / max(1, stats["ends"]), reward_mean=b_r.mean().item())
+                     train_timeout_frac=stats["to"] / max(1, stats["ends"]), reward_mean=b_r.mean().item(),
+                     blowups_total=E.n_blowups)
             pk = (stats["succ_k"] / stats["ends_k"].clamp(min=1)).tolist()
             m.update({f"train_perf{k + 1}": v for k, v in enumerate(pk) if stats["ends_k"][k] > 0})
             stats = zero_stats()
@@ -344,7 +345,7 @@ def main():
             print(f"it {it1}/{n_iters} step {gstep} sps {m['sps']:.0f} perf1 {m.get('train_perf1', float('nan')):.3f} "
                   f"perfK {m.get(f'train_perf{K}', float('nan')):.3f} to {m['train_timeout_frac']:.2f} probe {m['probe_acc']:.2f} "
                   f"phi {m['phi_mean']:.3f} kl {m['approx_kl']:.3f} dec/step {m['decisions_per_step']:.2f} "
-                  f"logstd {m['logstd']:.2f}" + (" | " + evs if evs else ""), flush=True)
+                  f"logstd {m['logstd']:.2f} blowups {E.n_blowups}" + (" | " + evs if evs else ""), flush=True)
         if time.time() - t_ck > args.ckpt_minutes * 60:
             save("last.pt", it1)
             t_ck = time.time()
@@ -361,6 +362,13 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except BaseException:
+        import traceback
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(1)
     sys.stdout.flush()
     os._exit(0)

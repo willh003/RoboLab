@@ -56,6 +56,7 @@ class MetaEnv:
         self.alpha = torch.zeros(n, device=dev)
         self.active = torch.ones(n, dtype=torch.bool, device=dev)
         self.auto_reset = True
+        self.n_blowups = 0
         self.split, self.alpha_max = "train", 0.0
         self.c0 = torch.zeros(n, 3, device=dev)  # target centroid at episode start (for the lift term)
         self.begin(torch.arange(n, device=dev))
@@ -105,8 +106,24 @@ class MetaEnv:
         return (reach + lift + lift * over) / 3
 
     # ------------------------------------------------------------------ step
+    def blown_up(self):
+        """Envs whose physics diverged (non-finite state, or a fruit / the flange flung > 3 m): rare at 512 envs."""
+        ob = self.A.obs()
+        c = self.A.geo.centres(self.A.env)
+        return ~torch.isfinite(ob).all(1) | (c.abs() > 3).flatten(1).any(1) | (ob.abs() > 100).any(1)
+
     def step(self, a_norm):
         o = self.A.step(a_norm)
+        bad = self.blown_up()
+        if bad.any():  # end the episode with zero reward and start a fresh one (or deactivate during eval)
+            bi = bad.nonzero().squeeze(1)
+            self.n_blowups += len(bi)
+            if self.auto_reset:
+                self.begin(bi)
+            else:
+                self.A.new_episode(bi)
+                self.active[bi] = False
+            o["ended"] = o["ended"] & ~bad
         hit, ended = o["hit"], o["ended"] & self.active
         success = ended & (hit == self.target)
         timeout = ended & (hit < 0)
@@ -134,5 +151,6 @@ class MetaEnv:
         fail_end = done & ~success
         reward = self.shaping * self.phi * (~done).float() \
             + (success.float() + self.shaping * phi_end * fail_end.float()) / (1 - self.gamma)
-        return dict(reward=reward * (self.active | done).float(), success=success, ended=ended, done=done, hit=hit,
-                    timeout=timeout, k_before=k_before)
+        reward = reward * (self.active | done).float() * (~bad).float()
+        return dict(reward=reward, success=success, ended=ended, done=done | bad, hit=hit,
+                    timeout=timeout, k_before=k_before, blowup=bad)
