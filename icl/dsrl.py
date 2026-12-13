@@ -41,6 +41,7 @@ p.add_argument("--shaping", type=float, default=1.0)
 p.add_argument("--reward", default="diff", choices=["diff", "level"])
 p.add_argument("--init", default=None, help="bc.pt from icl/bc_init.py (enc / hist / actor warm start)")
 p.add_argument("--init_logstd", type=float, default=0.0)
+p.add_argument("--eval_at_start", action=argparse.BooleanOptionalAction, default=True)
 p.add_argument("--critic_warmup_iters", type=int, default=5)
 p.add_argument("--eval_every", type=int, default=100)
 p.add_argument("--eval_n", type=int, default=512)
@@ -211,6 +212,16 @@ def main():
                               to=0.0, ends=0.0)
     stats = zero_stats()
     restart_training()
+    if it0 == 0 and args.eval_at_start:  # performance of the (warm-started) init policy
+        m0 = dict(iter=0, step=0)
+        for sp in ("train", "test", "test_shift"):
+            r = evaluate(agent, E, sp)
+            m0.update({f"eval/{sp}/perf{k + 1}": v for k, v in enumerate(r["perf_at_k"])})
+            m0[f"eval/{sp}/timeout_rate"] = r["timeout_rate"]
+        mlog.write(json.dumps(m0) + "\n")
+        mlog.flush()
+        print("it 0 | " + " ".join(f"{k[5:]}:{v:.3f}" for k, v in m0.items() if k.startswith("eval/")), flush=True)
+        restart_training()
     R = ChunkRunner(n, agent.H, agent.A, dev)
     t_start, t_ck = time.time(), time.time()
     for it in range(it0, n_iters):
