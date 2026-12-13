@@ -158,3 +158,22 @@ post-restart state, so a timeout loses the accumulated Phi (`--reward diff`, now
 Also: PhysX logged "Contact buffer overflow ... at least 1050438" (23x) at 512 envs (cap was 2^20); the two CUDA
 illegal-memory-access crashes are probably this. Contact/patch buffers doubled (per_env 4096 -> 2^21); no overflow since.
 Relaunched as `dsrl-fruits-hist-corrupt-mask-s0` (commit 21415c5).
+
+### Run 2 (diff shaping, from scratch): flat — 2026-12-13
+No hack (timeouts steady ~.70, Phi ~.055) but perf@1 stayed at the random-w floor (~.05) through 5.2M steps; eval at 4.9M:
+train/test/test_shift perf@1 .047/.066/.053. Stopped.
+
+### BC warm start (`icl/bc_init.py`) + Run 3
+Invert each demo chunk through the frozen flow (fixed-point backward Euler; reconstruction L1 .003, .049 after clipping
+w to ±2; 19% of w entries clipped, w std 1.76), then regress the actor mean onto w* from [flow cond, clean train-split
+command, fake failure history]. Offline val action L1: BC .093 vs w=0 .142 vs random w .156 (gripper agreement .968).
+`dsrl-fruits-hist-corrupt-mask-bc-s0` (`--init ... --init_logstd -1`), eval at step 0 (deterministic):
+
+| split | perf@1 | perf@4 | timeout |
+|---|---|---|---|
+| train | .203 | .174 | .80 |
+| test (knowledge) | .035 | .035 | .91 |
+| test_shift (foreign) | .021 | .020 | .91 |
+
+Mostly timeouts; the cue encoder fitted the train phrasings but does not transfer to held-out ones yet. If RL does not
+lift train perf, next: oracle-steered w labels collected in sim (best-of-M by oracle action distance) for a cleaner BC.
