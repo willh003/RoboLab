@@ -121,3 +121,10 @@ Benchmark with `icl/bench_env.py`, run as `python -u ... --headless`.
   Read poses from `env.scene[...].data`, never from USD.
 - `robolab.core.task.task_utils.resolve_task_path` swallows import errors. "Task class not found" can
   really mean a broken asset, such as an un-pulled Git LFS pointer.
+
+## Gotcha: the table and bin must be kinematic
+In RoboLab's scene the table (24 kg) and bin are dynamic rigid bodies. With repeated state restores (attempts,
+episodes) they begin to drift and in some envs fly off after a restore; oracle success on identical replays drops
+.96 -> ~.85 and step time grows ~2x within one process (`icl/diag_drift.py`). The task therefore loads
+`assets/scenes/icl_fruits_bin_static.usda` (table and bin kinematic) unless `ICL_STATIC=0`. Kinematic bodies are not
+RigidObjects, so they are not in `env.scene.rigid_objects` / the saved state; `world_aabb` reads them by prim path.

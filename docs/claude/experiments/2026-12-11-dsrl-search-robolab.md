@@ -177,3 +177,28 @@ command, fake failure history]. Offline val action L1: BC .093 vs w=0 .142 vs ra
 
 Mostly timeouts; the cue encoder fitted the train phrasings but does not transfer to held-out ones yet. If RL does not
 lift train perf, next: oracle-steered w labels collected in sim (best-of-M by oracle action distance) for a cleaner BC.
+
+### Run 4 (decode-BC warm start) and the steered-label collection
+- `bc_init --mode decode` (backprop through the frozen sampler): offline action L1 .083 (vs .093 invert), but in sim
+  deterministic train perf@1 only .082 at step 0 (vs .203 for invert). Stopped (`-bcdec` suffix).
+- `collect_steered.py` (closed-loop oracle-steered w labels): success fell .92 -> .65 and round time 34 -> 84 s over 19
+  rounds, then a PhysX illegal-memory-access crash; the process hung after the crash (the launcher only catches exits),
+  labels lost (saved only at the end).
+
+### Within-process sim degradation: dynamic table / bin — FIXED 2026-12-14
+`icl/diag_drift.py`: 256 envs replay the SAME layouts and targets with the scripted oracle for 15 rounds. Start state
+is restored bit-exactly every round, yet (RoboLab scene, table 24 kg and bin dynamic):
+
+| round | 1 | 2 | 5 | 10 | 15 |
+|---|---|---|---|---|---|
+| dynamic: success | .961 | .785 | .863 | .820 | .859 |
+| dynamic: ms/step | 168 | 176 | 199 | 252 | 308 |
+| kinematic: success | .953 | .941 | .949 | .941 | .961 |
+| kinematic: ms/step | 158 | 180 | 175 | 158 | 154 |
+
+With the dynamic table/bin, from round 2 some env's table and bin move right after a restore (table .07 m, bin .18 m in
+5 zero-action steps; .56 m by round 6) and step time grows steadily. This explains the 2x sps decay in every DSRL run,
+the rising blowup counts, and likely the PhysX illegal-memory-access crashes. Fix: `assets/scenes/icl_fruits_bin_static.usda`
+(`physics:kinematicEnabled = 1` on table and grey_bin; RoboLab then loads them as non-rigid scene geometry), default via
+`ICL_STATIC=1`. All DSRL / BC results above were obtained in the degrading sim and are superseded. Demos and the flow were
+also collected in it (successful episodes only, so they stay usable; demo success .859 vs .94 fresh-process oracle).
