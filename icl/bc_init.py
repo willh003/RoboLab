@@ -2,6 +2,9 @@
 
 DSRL from scratch (icl/dsrl.py, w ~ N(mean, 1) per chunk) stayed at the random-noise floor (perf@1 ~ .05) for 5M steps.
 The flow is fully steerable (best-of-64 w: .93 success), so good w exist; this finds them offline:
+  (--mode decode, default) train the actor so flow.sample(obs, t, actor w) matches the demo chunk, backpropagating
+  through the frozen 10-step Euler sampler (+ small ||w||^2), which avoids the w-label ambiguity of:
+  (--mode invert)
   1. invert each demo chunk through the frozen flow (fixed-point backward Euler, the exact inverse of the sampler's
      forward Euler steps): w* = flow^-1(chunk | obs, t/T_att), clipped to noise_max;
   2. regress the actor mean onto w* given [flow cond, CueMLP(clean train-split command for the demo's target),
@@ -37,6 +40,10 @@ p.add_argument("--batch", type=int, default=4096)
 p.add_argument("--lr", type=float, default=3e-4)
 p.add_argument("--fp_iters", type=int, default=8, help="fixed-point iterations per inverse Euler step")
 p.add_argument("--name", default=None)
+p.add_argument("--mode", default="decode", choices=["decode", "invert"],
+               help="decode: loss on flow.sample(obs, actor w) vs demo chunk (backprop through the frozen sampler); "
+                    "invert: MSE of actor w vs inverted demo noise (ambiguous: many w decode to the same chunk)")
+p.add_argument("--w_reg", type=float, default=1e-3, help="decode mode: ||w||^2 weight (keeps w near the prior)")
 args = p.parse_args()
 
 N_OBJ, TD = 6, 8
@@ -74,7 +81,7 @@ def main():
     dev = torch.device("cuda")
     torch.manual_seed(args.seed)
     gen = torch.Generator(device=dev).manual_seed(args.seed)
-    name = args.name or f"bc-init-fruits-{'hist' if args.hist else 'markov'}-s{args.seed}"
+    name = args.name or f"bc-init-fruits-{'hist' if args.hist else 'markov'}{'-inv' if args.mode == 'invert' else ''}-s{args.seed}"
     run = os.path.join(ROOT, "output", "icl", "runs", name)
     os.makedirs(run, exist_ok=True)
     commit = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
@@ -136,7 +143,12 @@ def main():
     t0 = time.time()
     for it in range(1, args.iters + 1):
         idx = tr_idx[torch.randint(0, len(tr_idx), (args.batch,), device=dev, generator=gen)]
-        loss = F.mse_loss(batch(idx), W[idx])
+        m = batch(idx)
+        if args.mode == "decode":
+            a = agent.decode(obs[idx], tfr[idx], m)
+            loss = F.mse_loss(a, x1[idx]) + args.w_reg * (m ** 2).mean()
+        else:
+            loss = F.mse_loss(m, W[idx])
         opt.zero_grad(set_to_none=True)
         loss.backward()
         opt.step()
