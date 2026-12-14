@@ -106,6 +106,18 @@ def make_env(num_envs: int, device: str = "cuda:0", cameras: bool = False, seed:
     physx.gpu_found_lost_pairs_capacity = cap
     physx.gpu_found_lost_aggregate_pairs_capacity = cap
     physx.gpu_total_aggregate_pairs_capacity = cap
+    # RoboLab spawns the table (24 kg) and bin as dynamic bodies. Over repeated restores they start to drift and in
+    # some envs fly off right after a restore (icl/diag_drift.py), success drops and step time grows ~2x within a
+    # process. Make them kinematic (ICL_STATIC=0 keeps RoboLab's dynamic table / bin).
+    if os.environ.get("ICL_STATIC", "1") == "1":
+        import isaaclab.sim as sim_utils
+
+        for key in ("table", CONTAINER):
+            obj = getattr(env_cfg.scene, key, None)
+            if obj is not None:
+                rp = getattr(obj.spawn, "rigid_props", None) or sim_utils.RigidBodyPropertiesCfg()
+                rp.kinematic_enabled = True
+                obj.spawn.rigid_props = rp
     prepare_env_cfg(env_cfg)
     env = gym.make(name, cfg=env_cfg).unwrapped
     return env, env_cfg

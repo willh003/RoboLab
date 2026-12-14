@@ -56,7 +56,8 @@ def flat(st):
 
 
 ref = None
-out = open(os.path.join(ROOT, "output", "icl", "logs", "diag_drift.jsonl"), "w")
+tag = os.environ.get("DIAG_TAG", "")
+out = open(os.path.join(ROOT, "output", "icl", "logs", f"diag_drift{tag}.jsonl"), "w")
 with torch.no_grad():
     for rnd in range(args.rounds):
         E.new_episode(ids, xy, yaw)
