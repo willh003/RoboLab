@@ -44,6 +44,11 @@ ids = torch.arange(n, device=dev)
 xy, yaw = sample_layout(n, torch.Generator().manual_seed(123))
 tgt = torch.randint(0, N_OBJ, (n,), generator=torch.Generator().manual_seed(456)).to(dev)
 print("STARTED", flush=True)
+for name, obj in env.scene.rigid_objects.items():
+    rp = getattr(obj.cfg.spawn, "rigid_props", None)
+    print(f"rigid {name}: kinematic={getattr(rp, 'kinematic_enabled', None)} "
+          f"disable_gravity={getattr(rp, 'disable_gravity', None)} mass={obj.root_physx_view.get_masses()[0].sum().item():.3f}",
+          flush=True)
 
 
 def flat(st):
@@ -67,7 +72,14 @@ with torch.no_grad():
         for _ in range(5):
             env.step(zero)
         s5 = flat(get_state(env))
-        settle_move = {k: (s5[k] - s0[k]).abs().max().item() for k in s0 if "pose" in k or "joint_position" in k}
+        settle_move = {}
+        for k in s0:
+            if "root_pose" in k:  # position (m) and rotation angle (rad; sign-invariant) separately
+                settle_move[k.replace("root_pose", "pos")] = (s5[k][:, :3] - s0[k][:, :3]).norm(dim=1).max().item()
+                dot = (s5[k][:, 3:] * s0[k][:, 3:]).sum(1).abs().clamp(max=1)
+                settle_move[k.replace("root_pose", "rot")] = (2 * torch.acos(dot)).max().item()
+            elif "joint_position" in k:
+                settle_move[k] = (s5[k] - s0[k]).abs().max().item()
         # the oracle episode from the same start
         E.new_episode(ids, xy, yaw)
         oracle.reset(ids, tgt)
@@ -88,9 +100,9 @@ with torch.no_grad():
                    settle_move_max=max(settle_move.values()), settle_move=settle_move)
         out.write(json.dumps(rec) + "\n")
         out.flush()
-        worst = max(dev_start, key=dev_start.get)
+        worst = max(settle_move, key=settle_move.get)
         print(f"round {rnd + 1} success {rec['success']:.3f} timeout {rec['timeout']:.3f} ms/step {ms:.1f} "
-              f"start_dev {rec['start_dev_max']:.2e} ({worst}) settle_move {rec['settle_move_max']:.2e} "
+              f"start_dev {rec['start_dev_max']:.2e} settle_move {rec['settle_move_max']:.2e} ({worst}) "
               f"maxrss {rec['rss_gb']:.2f}GB", flush=True)
 sys.stdout.flush()
 os._exit(0)
