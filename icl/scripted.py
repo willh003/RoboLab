@@ -27,7 +27,7 @@ def world_aabb(env, name):
     from pxr import Usd, UsdGeom
 
     stage = omni.usd.get_context().get_stage()
-    path = env.scene[name].cfg.prim_path.replace("{ENV_REGEX_NS}", "/World/envs/env_0").replace("env_.*", "env_0")
+    path = f"/World/envs/env_0/scene/{name}"  # (kinematic bodies are not RigidObjects, so not via env.scene[name])
     cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default", "render"])
     r = cache.ComputeWorldBound(stage.GetPrimAtPath(path)).ComputeAlignedRange()
     o = env.scene.env_origins[0].cpu()
