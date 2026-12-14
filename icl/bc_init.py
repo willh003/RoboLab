@@ -40,9 +40,10 @@ p.add_argument("--batch", type=int, default=4096)
 p.add_argument("--lr", type=float, default=3e-4)
 p.add_argument("--fp_iters", type=int, default=8, help="fixed-point iterations per inverse Euler step")
 p.add_argument("--name", default=None)
-p.add_argument("--mode", default="decode", choices=["decode", "invert"],
+p.add_argument("--mode", default="decode", choices=["decode", "invert", "steered"],
                help="decode: loss on flow.sample(obs, actor w) vs demo chunk (backprop through the frozen sampler); "
-                    "invert: MSE of actor w vs inverted demo noise (ambiguous: many w decode to the same chunk)")
+                    "invert: MSE of actor w vs inverted demo noise (ambiguous: many w decode to the same chunk); "
+                    "steered: MSE of actor w vs closed-loop oracle-steered w labels (icl/collect_steered.py)")
 p.add_argument("--w_reg", type=float, default=1e-3, help="decode mode: ||w||^2 weight (keeps w near the prior)")
 args = p.parse_args()
 
@@ -63,6 +64,24 @@ def invert(flow, obs, tfrac, x1, fp_iters):
     return x
 
 
+def invert_all(flow, obs, tfr, x1, t0):
+    W = torch.empty_like(x1)
+    for i in range(0, len(x1), 65536):
+        W[i:i + 65536] = invert(flow, obs[i:i + 65536], tfr[i:i + 65536], x1[i:i + 65536], args.fp_iters)
+    with torch.no_grad():
+        rec = torch.cat([flow.sample(obs[i:i + 65536], tfr[i:i + 65536], W[i:i + 65536])
+                         for i in range(0, len(x1), 65536)])
+        Wc = W.clamp(-args.noise_max, args.noise_max)
+        rec_c = torch.cat([flow.sample(obs[i:i + 65536], tfr[i:i + 65536], Wc[i:i + 65536])
+                           for i in range(0, len(x1), 65536)])
+    inv = dict(rec_err=(rec - x1).abs().mean().item(), rec_err_clipped=(rec_c - x1).abs().mean().item(),
+               grip_agree_clipped=((rec_c[..., 6] > 0) == (x1[..., 6] > 0)).float().mean().item(),
+               w_std=W.std().item(), frac_clipped=(W.abs() > args.noise_max).float().mean().item(),
+               seconds=time.time() - t0)
+    print("inversion", json.dumps(inv), flush=True)
+    return Wc.flatten(1), inv
+
+
 def fake_hist(tgt, K, gen):
     """k ~ U{0..K-1} failed earlier attempts: tokens [placed one-hot (6) | timeout | success=0]."""
     m = len(tgt)
@@ -81,7 +100,7 @@ def main():
     dev = torch.device("cuda")
     torch.manual_seed(args.seed)
     gen = torch.Generator(device=dev).manual_seed(args.seed)
-    name = args.name or f"bc-init-fruits-{'hist' if args.hist else 'markov'}{'-inv' if args.mode == 'invert' else ''}-s{args.seed}"
+    name = args.name or f"bc-init-fruits-{'hist' if args.hist else 'markov'}{dict(invert='-inv', steered='-steer').get(args.mode, '')}-s{args.seed}"
     run = os.path.join(ROOT, "output", "icl", "runs", name)
     os.makedirs(run, exist_ok=True)
     commit = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
@@ -91,33 +110,29 @@ def main():
     fpath = os.path.join(ROOT, "output", "icl", "runs", f"flow-fruits-s{args.seed}", "checkpoints", "final.pt")
     flow = load_flow(fpath, dev)
     T_att = torch.load(fpath, map_location="cpu", weights_only=False).get("T_att", 200)
-    d = np.load(os.path.join(ROOT, "output", "icl", "data", f"fruits_demos_s{args.seed}.npz"))
+    data = "steered" if args.mode == "steered" else "demos"
+    d = np.load(os.path.join(ROOT, "output", "icl", "data", f"fruits_{data}_s{args.seed}.npz"))
     obs = torch.tensor(d["obs"], device=dev, dtype=torch.float32)
     tfr = torch.tensor(d["t"], device=dev, dtype=torch.float32) / T_att
-    x1 = torch.tensor(d["chunk"], device=dev, dtype=torch.float32)
+    if args.mode == "steered":  # x1 := the label's decoded chunk (for the val action metrics)
+        Wl = torch.tensor(d["w"], device=dev, dtype=torch.float32).view(-1, flow.H, flow.act_dim)
+        with torch.no_grad():
+            x1 = torch.cat([flow.sample(obs[i:i + 65536], tfr[i:i + 65536], Wl[i:i + 65536])
+                            for i in range(0, len(obs), 65536)])
+    else:
+        x1 = torch.tensor(d["chunk"], device=dev, dtype=torch.float32)
     tgt = torch.tensor(d["tgt"], device=dev, dtype=torch.long)
     val = torch.tensor(d["val"], device=dev, dtype=torch.bool)
     bank = torch.load(os.path.join(ROOT, "output", "icl", "data", "cues.pt"), weights_only=False)
     cue_e, cue_y = bank["train"]["emb"].to(dev), bank["train"]["y"].to(dev)
     by_fruit = [torch.nonzero(cue_y == j).squeeze(1) for j in range(N_OBJ)]
 
-    # 1. invert
+    # 1. w labels
     t0 = time.time()
-    W = torch.empty_like(x1)
-    for i in range(0, len(x1), 65536):
-        W[i:i + 65536] = invert(flow, obs[i:i + 65536], tfr[i:i + 65536], x1[i:i + 65536], args.fp_iters)
-    with torch.no_grad():
-        rec = torch.cat([flow.sample(obs[i:i + 65536], tfr[i:i + 65536], W[i:i + 65536])
-                         for i in range(0, len(x1), 65536)])
-        Wc = W.clamp(-args.noise_max, args.noise_max)
-        rec_c = torch.cat([flow.sample(obs[i:i + 65536], tfr[i:i + 65536], Wc[i:i + 65536])
-                           for i in range(0, len(x1), 65536)])
-    inv = dict(rec_err=(rec - x1).abs().mean().item(), rec_err_clipped=(rec_c - x1).abs().mean().item(),
-               grip_agree_clipped=((rec_c[..., 6] > 0) == (x1[..., 6] > 0)).float().mean().item(),
-               w_std=W.std().item(), frac_clipped=(W.abs() > args.noise_max).float().mean().item(),
-               seconds=time.time() - t0)
-    print("inversion", json.dumps(inv), flush=True)
-    W = Wc.flatten(1)
+    if args.mode == "steered":
+        W, inv = Wl.flatten(1), dict(labels=len(Wl), w_std=Wl.std().item())
+    else:
+        W, inv = invert_all(flow, obs, tfr, x1, t0)
 
     # 2. regress
     agent = DSRLAgent(flow, cue_e.shape[1], N_OBJ, TD, args.K, args.hist, args.noise_max).to(dev)
